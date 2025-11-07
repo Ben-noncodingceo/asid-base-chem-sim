@@ -129,8 +129,8 @@ function calculateTitration() {
                 500
             );
 
-            // 计算等当点
-            const equivalencePoint = calculator.calculateEquivalencePoint(
+            // 计算所有等当点（支持多元酸）
+            const equivalencePoints = calculator.calculateAllEquivalencePoints(
                 acidType,
                 acidConc,
                 acidVol,
@@ -140,15 +140,15 @@ function calculateTitration() {
             // 计算初始pH
             const initialPH = calculator.calculateInitialPH(acidType, acidConc);
 
-            // 计算半等当点（缓冲容量最大点）
-            const halfEquivVolume = equivalencePoint.volume / 2;
+            // 计算半等当点（缓冲容量最大点）- 使用第一个等当点
+            const halfEquivVolume = equivalencePoints[0].volume / 2;
             const acidInfo = calculator.getAcidInfo(acidType);
 
             // 更新信息面板
-            updateInfoPanel(equivalencePoint, initialPH, halfEquivVolume, acidInfo);
+            updateInfoPanel(equivalencePoints, initialPH, halfEquivVolume, acidInfo);
 
             // 设置数据并启动动画
-            chartRenderer.setData(curveData, [equivalencePoint]);
+            chartRenderer.setData(curveData, equivalencePoints);
             chartRenderer.startAnimation();
 
             // 隐藏加载状态
@@ -165,11 +165,18 @@ function calculateTitration() {
 /**
  * 更新信息面板
  */
-function updateInfoPanel(equivalencePoint, initialPH, halfEquivVolume, acidInfo) {
-    document.getElementById('equivalenceVolume').textContent =
-        `${equivalencePoint.volume.toFixed(2)} mL`;
-    document.getElementById('equivalencePH').textContent =
-        equivalencePoint.pH.toFixed(2);
+function updateInfoPanel(equivalencePoints, initialPH, halfEquivVolume, acidInfo) {
+    // 显示所有等当点的信息（用逗号分隔）
+    const volumeText = equivalencePoints.map((ep, idx) =>
+        `V${idx + 1}: ${ep.volume.toFixed(2)} mL`
+    ).join(', ');
+
+    const pHText = equivalencePoints.map((ep, idx) =>
+        `pH${idx + 1}: ${ep.pH.toFixed(2)}`
+    ).join(', ');
+
+    document.getElementById('equivalenceVolume').textContent = volumeText;
+    document.getElementById('equivalencePH').textContent = pHText;
     document.getElementById('initialPH').textContent =
         initialPH.toFixed(2);
 

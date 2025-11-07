@@ -384,6 +384,42 @@ class TitrationCalculator {
     }
 
     /**
+     * 计算所有等当点（适用于多元酸）
+     * @param {string} acidType - 酸类型
+     * @param {number} acidConc - 酸浓度 (mol/L)
+     * @param {number} acidVol - 酸体积 (mL)
+     * @param {number} baseConc - 碱浓度 (mol/L)
+     * @returns {Array} 等当点数组，每个等当点包含 volume, pH, order
+     */
+    calculateAllEquivalencePoints(acidType, acidConc, acidVol, baseConc) {
+        const acid = ACID_DATABASE[acidType];
+        const equivalencePoints = [];
+
+        // 确定等当点数量（基于pKa的数量）
+        const numEquivalencePoints = acid.pKa.length > 0 ? acid.pKa.length : 1;
+
+        // 对于每个等当点
+        for (let i = 1; i <= numEquivalencePoints; i++) {
+            // 计算第i个等当点的体积
+            // 对于一元酸：V_eq = Ca * Va / Cb
+            // 对于二元酸：V_eq1 = Ca * Va / Cb, V_eq2 = 2 * Ca * Va / Cb
+            // 对于三元酸：V_eq1 = Ca * Va / Cb, V_eq2 = 2 * Ca * Va / Cb, V_eq3 = 3 * Ca * Va / Cb
+            const equivalenceVolume = i * acidConc * acidVol / baseConc;
+
+            // 计算该等当点的pH
+            const pH = this.calculatePrecisePH(acidConc, acidVol, baseConc, equivalenceVolume, acid.pKa);
+
+            equivalencePoints.push({
+                volume: equivalenceVolume,
+                pH: pH,
+                order: i  // 标记是第几个等当点
+            });
+        }
+
+        return equivalencePoints;
+    }
+
+    /**
      * 计算初始pH
      */
     calculateInitialPH(acidType, acidConc) {
