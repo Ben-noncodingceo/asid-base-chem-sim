@@ -1,6 +1,7 @@
 /**
  * 高精度酸碱滴定计算引擎
- * 使用数值方法求解化学平衡方程
+ * 基于精确的电荷守恒方程和α-分数法
+ * 参考：多元酸被强碱滴定的"最为精确"计算公式（含水自解离）
  */
 
 // 酸的属性数据库
@@ -65,220 +66,260 @@ const ACID_DATABASE = {
 
 class TitrationCalculator {
     constructor() {
-        this.Kw = 1e-14; // 水的离子积
-        this.tolerance = 1e-10; // 数值计算精度
-        this.maxIterations = 100; // 最大迭代次数
+        this.Kw = 1e-14; // 水的离子积常数
+        this.tolerance = 1e-12; // 数值计算精度
+        this.maxIterations = 200; // 最大迭代次数
     }
 
     /**
-     * 使用牛顿迭代法求解pH
-     * @param {Function} chargeBalance - 电荷平衡方程
-     * @param {Function} derivative - 电荷平衡方程的导数
+     * 计算α-分数（多元酸的分布函数）
+     * @param {number} H - H+浓度
+     * @param {Array} Ka - 逐步电离常数数组
+     * @returns {Array} α分数数组 [α0, α1, ..., αn]
+     */
+    calculateAlphaFractions(H, Ka) {
+        const n = Ka.length;
+
+        // 计算 P_j = ∏(i=1 to j) K_ai
+        const P = [1]; // P_0 = 1
+        for (let j = 1; j <= n; j++) {
+            let prod = 1;
+            for (let i = 0; i < j; i++) {
+                prod *= Ka[i];
+            }
+            P.push(prod);
+        }
+
+        // 计算 D(H) = Σ(j=0 to n) P_j / H^j
+        let D = 0;
+        for (let j = 0; j <= n; j++) {
+            D += P[j] / Math.pow(H, j);
+        }
+
+        // 计算 α_j(H) = (P_j / H^j) / D(H)
+        const alpha = [];
+        for (let j = 0; j <= n; j++) {
+            alpha.push((P[j] / Math.pow(H, j)) / D);
+        }
+
+        return alpha;
+    }
+
+    /**
+     * 精确电荷守恒方程
+     * H + C_b' = K_w/H + Σ(j=0 to n) j * C_T * α_j(H)
+     * @param {number} H - H+浓度
+     * @param {number} CT - 酸的总浓度
+     * @param {number} Cb_prime - 碱的等效浓度
+     * @param {Array} Ka - 逐步电离常数数组
+     * @returns {number} 电荷平衡函数值
+     */
+    chargeBalanceEquation(H, CT, Cb_prime, Ka) {
+        const n = Ka.length;
+
+        // 计算OH-浓度
+        const OH = this.Kw / H;
+
+        // 计算α-分数
+        const alpha = this.calculateAlphaFractions(H, Ka);
+
+        // 计算阴离子浓度的加权和: Σ(j * C_T * α_j)
+        let anionSum = 0;
+        for (let j = 0; j <= n; j++) {
+            anionSum += j * CT * alpha[j];
+        }
+
+        // 电荷守恒: [H+] + [Na+] = [OH-] + Σ(j * [A^j-])
+        return H + Cb_prime - OH - anionSum;
+    }
+
+    /**
+     * 电荷守恒方程的数值导数
+     */
+    chargeBalanceDerivative(H, CT, Cb_prime, Ka) {
+        const delta = H * 1e-8;
+        const f_plus = this.chargeBalanceEquation(H + delta, CT, Cb_prime, Ka);
+        const f_minus = this.chargeBalanceEquation(H - delta, CT, Cb_prime, Ka);
+        return (f_plus - f_minus) / (2 * delta);
+    }
+
+    /**
+     * 使用牛顿-拉夫森法求解pH
+     * @param {number} CT - 酸的总浓度
+     * @param {number} Cb_prime - 碱的等效浓度
+     * @param {Array} Ka - 逐步电离常数数组
      * @param {number} initialGuess - 初始猜测的H+浓度
      * @returns {number} H+浓度
      */
-    newtonRaphson(chargeBalance, derivative, initialGuess) {
-        let h = initialGuess;
+    solveForH(CT, Cb_prime, Ka, initialGuess) {
+        let H = initialGuess;
 
-        for (let i = 0; i < this.maxIterations; i++) {
-            const f = chargeBalance(h);
-            const df = derivative(h);
+        for (let iter = 0; iter < this.maxIterations; iter++) {
+            const f = this.chargeBalanceEquation(H, CT, Cb_prime, Ka);
 
+            // 检查是否收敛
             if (Math.abs(f) < this.tolerance) {
-                return h;
+                return H;
             }
 
-            const h_new = h - f / df;
+            const df = this.chargeBalanceDerivative(H, CT, Cb_prime, Ka);
 
-            // 确保H+浓度为正
-            if (h_new <= 0) {
-                h = h / 2;
+            // 牛顿迭代
+            const H_new = H - f / df;
+
+            // 确保H+浓度为正且合理
+            if (H_new <= 0 || H_new > 1 || isNaN(H_new)) {
+                H = H / 2; // 回退策略
             } else {
-                h = h_new;
+                H = H_new;
             }
 
-            if (Math.abs(h - h_new) < this.tolerance * h) {
-                return h;
+            // 检查相对变化
+            if (Math.abs(f / df) < this.tolerance * H) {
+                return H;
             }
         }
 
-        return h;
+        // 如果未收敛，使用二分法作为备用
+        return this.bisectionMethod(CT, Cb_prime, Ka);
     }
 
     /**
-     * 计算强酸滴定的pH
+     * 二分法求解（备用方法）
      */
-    calculateStrongAcidPH(Ca, Va, Cb, Vb) {
-        const totalVolume = Va + Vb;
+    bisectionMethod(CT, Cb_prime, Ka) {
+        let H_low = 1e-15;
+        let H_high = 1.0;
 
-        if (totalVolume === 0) {
-            return 7;
+        for (let iter = 0; iter < this.maxIterations; iter++) {
+            const H_mid = (H_low + H_high) / 2;
+            const f_mid = this.chargeBalanceEquation(H_mid, CT, Cb_prime, Ka);
+
+            if (Math.abs(f_mid) < this.tolerance) {
+                return H_mid;
+            }
+
+            const f_low = this.chargeBalanceEquation(H_low, CT, Cb_prime, Ka);
+
+            if (f_low * f_mid < 0) {
+                H_high = H_mid;
+            } else {
+                H_low = H_mid;
+            }
+
+            if ((H_high - H_low) < this.tolerance * H_mid) {
+                return H_mid;
+            }
         }
 
-        // 计算H+和OH-的浓度
-        const nH = Ca * Va; // 酸的物质的量
-        const nOH = Cb * Vb; // 碱的物质的量
-
-        const excessH = nH - nOH;
-
-        if (Math.abs(excessH) < 1e-12) {
-            // 等当点
-            return 7.0;
-        } else if (excessH > 0) {
-            // 过量酸
-            const h = excessH / totalVolume;
-            return -Math.log10(h);
-        } else {
-            // 过量碱
-            const oh = -excessH / totalVolume;
-            const h = this.Kw / oh;
-            return -Math.log10(h);
-        }
+        return (H_low + H_high) / 2;
     }
 
     /**
-     * 计算弱酸滴定的pH
+     * 估计初始H+浓度
      */
-    calculateWeakAcidPH(Ca, Va, Cb, Vb, pKa) {
-        const Ka = Math.pow(10, -pKa);
-        const totalVolume = Va + Vb;
-
-        if (totalVolume === 0) {
-            return 7;
+    estimateInitialH(CT, Cb_prime, Ka) {
+        if (Ka.length === 0) {
+            // 强酸的情况
+            const excess = CT - Cb_prime;
+            if (Math.abs(excess) < 1e-10) {
+                return 1e-7; // 等当点附近
+            } else if (excess > 0) {
+                return excess; // 过量酸
+            } else {
+                return this.Kw / (-excess); // 过量碱
+            }
         }
 
-        const nAcid = Ca * Va; // 酸的总物质的量
-        const nBase = Cb * Vb; // 碱的物质的量
+        const Ka1 = Ka[0];
+        const f = Cb_prime / CT; // 滴定分数
 
-        // 电荷平衡方程: [H+] + [Na+] = [A-] + [OH-]
-        // [Na+] = nBase / V
-        // [A-] = Ka * Ctotal / ([H+] + Ka)
-        // [OH-] = Kw / [H+]
-        // Ctotal = nAcid / V
-
-        const chargeBalance = (h) => {
-            const Ctotal = nAcid / totalVolume;
-            const sodium = nBase / totalVolume;
-            const acetate = Ka * Ctotal / (h + Ka);
-            const oh = this.Kw / h;
-            return h + sodium - acetate - oh;
-        };
-
-        const derivative = (h) => {
-            const Ctotal = nAcid / totalVolume;
-            const d_acetate = -Ka * Ctotal / Math.pow(h + Ka, 2);
-            const d_oh = -this.Kw / (h * h);
-            return 1 - d_acetate - d_oh;
-        };
-
-        // 估计初始H+浓度
-        let initialGuess;
-        const f = nBase / nAcid;
-
-        if (f < 0.01) {
+        if (f < 0.1) {
             // 接近纯酸
-            initialGuess = Math.sqrt(Ka * Ca);
-        } else if (f > 0.99 && f < 1.01) {
-            // 接近等当点
-            initialGuess = Math.sqrt(this.Kw * Ka / (Ka + Cb * Vb / totalVolume));
+            return Math.sqrt(Ka1 * CT);
         } else if (f > 0.4 && f < 0.6) {
             // 缓冲区域
-            initialGuess = Ka;
+            return Ka1;
+        } else if (f > 0.9 && f < 1.1) {
+            // 等当点附近
+            if (Ka.length >= 2) {
+                return Math.sqrt(Ka1 * Ka[1]);
+            } else {
+                return Math.sqrt(this.Kw * Ka1);
+            }
         } else if (f > 1.5) {
             // 过量碱
-            initialGuess = this.Kw / (Cb * (Vb - Va * Ca / Cb) / totalVolume);
+            const excess_base = Cb_prime - CT;
+            return this.Kw / excess_base;
         } else {
-            initialGuess = 1e-7;
+            return 1e-7;
+        }
+    }
+
+    /**
+     * 计算精确pH（统一方法，适用于所有类型的酸）
+     * @param {number} Ca - 酸的初始浓度 (mol/L)
+     * @param {number} Va - 酸的初始体积 (mL)
+     * @param {number} Cb - 碱的浓度 (mol/L)
+     * @param {number} Vb - 碱的滴定体积 (mL)
+     * @param {Array} pKa - pKa值数组（强酸为空数组）
+     * @returns {number} pH值
+     */
+    calculatePrecisePH(Ca, Va, Cb, Vb, pKa) {
+        // 体积折算
+        const V_tot = Va + Vb;
+
+        if (V_tot === 0) {
+            return 7.0;
         }
 
-        const h = this.newtonRaphson(chargeBalance, derivative, initialGuess);
-        const pH = -Math.log10(h);
+        // 计算总浓度和等效碱浓度
+        const CT = (Ca * Va) / V_tot;
+        const Cb_prime = (Cb * Vb) / V_tot;
+
+        // 将pKa转换为Ka
+        const Ka = pKa.map(pk => Math.pow(10, -pk));
+
+        // 对于强酸，使用空数组（表示完全电离）
+        if (Ka.length === 0) {
+            // 强酸：直接计算H+浓度
+            const excess_H = CT - Cb_prime;
+
+            if (Math.abs(excess_H) < 1e-12) {
+                // 等当点：纯水
+                return 7.0;
+            } else if (excess_H > 0) {
+                // 过量酸
+                const H = excess_H + Math.sqrt(excess_H * excess_H + 4 * this.Kw) / 2;
+                // 更精确的公式考虑水的自解离
+                const H_precise = (excess_H + Math.sqrt(excess_H * excess_H + 4 * this.Kw)) / 2;
+                return -Math.log10(H_precise);
+            } else {
+                // 过量碱
+                const excess_OH = -excess_H;
+                const OH = (excess_OH + Math.sqrt(excess_OH * excess_OH + 4 * this.Kw)) / 2;
+                const H = this.Kw / OH;
+                return -Math.log10(H);
+            }
+        }
+
+        // 估计初始H+浓度
+        const initialH = this.estimateInitialH(CT, Cb_prime, Ka);
+
+        // 求解电荷守恒方程
+        const H = this.solveForH(CT, Cb_prime, Ka, initialH);
+
+        // 计算pH
+        const pH = -Math.log10(H);
 
         // 确保pH在合理范围内
         return Math.max(0, Math.min(14, pH));
     }
 
     /**
-     * 计算多元酸滴定的pH
+     * 计算滴定曲线（增加采样点以提高光滑度）
      */
-    calculatePolyproticAcidPH(Ca, Va, Cb, Vb, pKaArray) {
-        const totalVolume = Va + Vb;
-
-        if (totalVolume === 0) {
-            return 7;
-        }
-
-        const Ka = pKaArray.map(pKa => Math.pow(10, -pKa));
-        const nAcid = Ca * Va;
-        const nBase = Cb * Vb;
-
-        // 对于多元酸，使用分步处理的简化方法
-        // 这种方法在大多数情况下给出足够准确的结果
-
-        const chargeBalance = (h) => {
-            const Ctotal = nAcid / totalVolume;
-            const sodium = nBase / totalVolume;
-
-            let anionConc = 0;
-            let denominator = h;
-
-            // 计算分母（alpha0的倒数）
-            for (let i = 0; i < Ka.length; i++) {
-                let term = 1;
-                for (let j = 0; j <= i; j++) {
-                    term *= Ka[j];
-                }
-                for (let j = 0; j < i + 1; j++) {
-                    term /= h;
-                }
-                denominator += term;
-            }
-
-            // 计算各级阴离子浓度
-            for (let i = 0; i < Ka.length; i++) {
-                let numerator = 1;
-                for (let j = 0; j <= i; j++) {
-                    numerator *= Ka[j];
-                }
-                for (let j = 0; j < i + 1; j++) {
-                    numerator /= h;
-                }
-                anionConc += (i + 1) * Ctotal * numerator / denominator;
-            }
-
-            const oh = this.Kw / h;
-            return h + sodium - anionConc - oh;
-        };
-
-        const derivative = (h) => {
-            const delta = h * 1e-8;
-            return (chargeBalance(h + delta) - chargeBalance(h - delta)) / (2 * delta);
-        };
-
-        // 初始猜测
-        let initialGuess = 1e-7;
-        const f = nBase / nAcid;
-
-        if (f < 0.1) {
-            initialGuess = Math.sqrt(Ka[0] * Ca);
-        } else if (Math.abs(f - 1) < 0.1) {
-            initialGuess = Math.sqrt(Ka[0] * Ka[1]);
-        } else if (pKaArray.length >= 2 && Math.abs(f - 2) < 0.1) {
-            initialGuess = Math.sqrt(Ka[1] * this.Kw);
-        } else {
-            initialGuess = 1e-7;
-        }
-
-        const h = this.newtonRaphson(chargeBalance, derivative, initialGuess);
-        const pH = -Math.log10(h);
-
-        return Math.max(0, Math.min(14, pH));
-    }
-
-    /**
-     * 计算滴定曲线
-     */
-    calculateTitrationCurve(acidType, acidConc, acidVol, baseConc, maxVolume, numPoints = 500) {
+    calculateTitrationCurve(acidType, acidConc, acidVol, baseConc, maxVolume, numPoints = 1000) {
         const acid = ACID_DATABASE[acidType];
         const data = [];
 
@@ -286,16 +327,7 @@ class TitrationCalculator {
         const volumes = this.generateVolumePoints(acidConc, acidVol, baseConc, maxVolume, numPoints);
 
         for (let Vb of volumes) {
-            let pH;
-
-            if (acid.type === 'strong') {
-                pH = this.calculateStrongAcidPH(acidConc, acidVol, baseConc, Vb);
-            } else if (acid.type === 'weak') {
-                pH = this.calculateWeakAcidPH(acidConc, acidVol, baseConc, Vb, acid.pKa[0]);
-            } else if (acid.type === 'polyprotic') {
-                pH = this.calculatePolyproticAcidPH(acidConc, acidVol, baseConc, Vb, acid.pKa);
-            }
-
+            const pH = this.calculatePrecisePH(acidConc, acidVol, baseConc, Vb, acid.pKa);
             data.push({ volume: Vb, pH: pH });
         }
 
@@ -303,7 +335,7 @@ class TitrationCalculator {
     }
 
     /**
-     * 生成滴定体积点（在等当点附近加密）
+     * 生成滴定体积点（智能加密采样）
      */
     generateVolumePoints(Ca, Va, Cb, maxVolume, numPoints) {
         const volumes = [];
@@ -311,18 +343,22 @@ class TitrationCalculator {
         // 计算理论等当点体积
         const equivalenceVolume = Ca * Va / Cb;
 
-        // 分段生成点
-        const sections = [
-            { start: 0, end: Math.max(0, equivalenceVolume - 5), points: Math.floor(numPoints * 0.3) },
-            { start: Math.max(0, equivalenceVolume - 5), end: equivalenceVolume + 5, points: Math.floor(numPoints * 0.4) },
-            { start: equivalenceVolume + 5, end: maxVolume, points: Math.floor(numPoints * 0.3) }
+        // 定义关键区域
+        const regions = [
+            { start: 0, end: Math.max(0.5, equivalenceVolume * 0.5), points: Math.floor(numPoints * 0.2), type: 'normal' },
+            { start: Math.max(0.5, equivalenceVolume * 0.5), end: Math.max(1, equivalenceVolume - 2), points: Math.floor(numPoints * 0.15), type: 'normal' },
+            { start: Math.max(1, equivalenceVolume - 2), end: equivalenceVolume + 2, points: Math.floor(numPoints * 0.4), type: 'dense' },
+            { start: equivalenceVolume + 2, end: Math.min(maxVolume, equivalenceVolume * 1.5), points: Math.floor(numPoints * 0.15), type: 'normal' },
+            { start: Math.min(maxVolume, equivalenceVolume * 1.5), end: maxVolume, points: Math.floor(numPoints * 0.1), type: 'sparse' }
         ];
 
-        for (let section of sections) {
-            if (section.start >= section.end) continue;
+        for (let region of regions) {
+            if (region.start >= region.end || region.start > maxVolume) continue;
 
-            for (let i = 0; i <= section.points; i++) {
-                const v = section.start + (section.end - section.start) * i / section.points;
+            const actualEnd = Math.min(region.end, maxVolume);
+
+            for (let i = 0; i <= region.points; i++) {
+                const v = region.start + (actualEnd - region.start) * i / region.points;
                 if (v >= 0 && v <= maxVolume) {
                     volumes.push(v);
                 }
@@ -330,7 +366,9 @@ class TitrationCalculator {
         }
 
         // 去重并排序
-        return [...new Set(volumes)].sort((a, b) => a - b);
+        const uniqueVolumes = [...new Set(volumes)].sort((a, b) => a - b);
+
+        return uniqueVolumes;
     }
 
     /**
@@ -340,15 +378,7 @@ class TitrationCalculator {
         const acid = ACID_DATABASE[acidType];
         const equivalenceVolume = acidConc * acidVol / baseConc;
 
-        let pH;
-
-        if (acid.type === 'strong') {
-            pH = this.calculateStrongAcidPH(acidConc, acidVol, baseConc, equivalenceVolume);
-        } else if (acid.type === 'weak') {
-            pH = this.calculateWeakAcidPH(acidConc, acidVol, baseConc, equivalenceVolume, acid.pKa[0]);
-        } else if (acid.type === 'polyprotic') {
-            pH = this.calculatePolyproticAcidPH(acidConc, acidVol, baseConc, equivalenceVolume, acid.pKa);
-        }
+        const pH = this.calculatePrecisePH(acidConc, acidVol, baseConc, equivalenceVolume, acid.pKa);
 
         return { volume: equivalenceVolume, pH: pH };
     }
@@ -359,19 +389,10 @@ class TitrationCalculator {
     calculateInitialPH(acidType, acidConc) {
         const acid = ACID_DATABASE[acidType];
 
-        if (acid.type === 'strong') {
-            return -Math.log10(acidConc);
-        } else if (acid.type === 'weak') {
-            const Ka = Math.pow(10, -acid.pKa[0]);
-            const h = Math.sqrt(Ka * acidConc);
-            return -Math.log10(h);
-        } else if (acid.type === 'polyprotic') {
-            const Ka1 = Math.pow(10, -acid.pKa[0]);
-            const h = Math.sqrt(Ka1 * acidConc);
-            return -Math.log10(h);
-        }
+        // 使用精确方法计算初始pH（Vb = 0）
+        const pH = this.calculatePrecisePH(acidConc, 1, acidConc, 0, acid.pKa);
 
-        return 7;
+        return pH;
     }
 
     /**

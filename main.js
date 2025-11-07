@@ -147,9 +147,9 @@ function calculateTitration() {
             // 更新信息面板
             updateInfoPanel(equivalencePoint, initialPH, halfEquivVolume, acidInfo);
 
-            // 绘制图表
+            // 设置数据并启动动画
             chartRenderer.setData(curveData, [equivalencePoint]);
-            chartRenderer.draw();
+            chartRenderer.startAnimation();
 
             // 隐藏加载状态
             hideLoadingState();

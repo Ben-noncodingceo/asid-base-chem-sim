@@ -1,6 +1,7 @@
 /**
  * 滴定曲线图表渲染器
  * 使用Canvas API绘制高质量的滴定曲线
+ * 支持从低到高的动画效果和贝塞尔曲线平滑插值
  */
 
 class ChartRenderer {
@@ -10,6 +11,10 @@ class ChartRenderer {
         this.padding = { top: 40, right: 60, bottom: 60, left: 70 };
         this.data = [];
         this.equivalencePoints = [];
+        this.animationProgress = 0;
+        this.animationDuration = 5000; // 5秒
+        this.animationStartTime = null;
+        this.isAnimating = false;
 
         // 设置高DPI显示
         this.setupHighDPI();
@@ -34,17 +39,52 @@ class ChartRenderer {
         this.height = rect.height;
 
         // 如果有数据，重新绘制
-        if (this.data.length > 0) {
+        if (this.data.length > 0 && !this.isAnimating) {
             this.draw();
         }
     }
 
     /**
-     * 设置数据
+     * 设置数据并启动动画
      */
     setData(data, equivalencePoints = []) {
         this.data = data;
         this.equivalencePoints = equivalencePoints;
+        this.animationProgress = 0;
+        this.animationStartTime = null;
+    }
+
+    /**
+     * 启动动画
+     */
+    startAnimation() {
+        if (this.data.length === 0) {
+            this.drawEmptyState();
+            return;
+        }
+
+        this.isAnimating = true;
+        this.animationProgress = 0;
+        this.animationStartTime = null;
+
+        const animate = (timestamp) => {
+            if (!this.animationStartTime) {
+                this.animationStartTime = timestamp;
+            }
+
+            const elapsed = timestamp - this.animationStartTime;
+            this.animationProgress = Math.min(elapsed / this.animationDuration, 1);
+
+            this.draw();
+
+            if (this.animationProgress < 1) {
+                requestAnimationFrame(animate);
+            } else {
+                this.isAnimating = false;
+            }
+        };
+
+        requestAnimationFrame(animate);
     }
 
     /**
@@ -69,11 +109,14 @@ class ChartRenderer {
         // 绘制坐标轴
         this.drawAxes(chartWidth, chartHeight);
 
-        // 绘制曲线
-        this.drawCurve(chartWidth, chartHeight);
+        // 绘制曲线（带动画）
+        this.drawSmoothCurve(chartWidth, chartHeight);
 
         // 绘制等当点标记
-        this.drawEquivalencePoints(chartWidth, chartHeight);
+        if (this.animationProgress >= 0.8) {
+            const eqProgress = (this.animationProgress - 0.8) / 0.2;
+            this.drawEquivalencePoints(chartWidth, chartHeight, eqProgress);
+        }
 
         // 绘制图例
         this.drawLegend();
@@ -190,12 +233,35 @@ class ChartRenderer {
     }
 
     /**
-     * 绘制曲线
+     * 绘制光滑曲线（使用贝塞尔曲线，从低到高动画）
      */
-    drawCurve(chartWidth, chartHeight) {
+    drawSmoothCurve(chartWidth, chartHeight) {
         this.ctx.save();
 
         const maxVolume = Math.max(...this.data.map(d => d.volume));
+
+        // 按pH从低到高排序数据点
+        const sortedData = [...this.data].sort((a, b) => a.pH - b.pH);
+
+        // 计算应该绘制到哪个点
+        const totalPoints = sortedData.length;
+        const pointsToDraw = Math.floor(totalPoints * this.animationProgress);
+
+        if (pointsToDraw < 2) {
+            this.ctx.restore();
+            return;
+        }
+
+        // 将排序后的数据转换为画布坐标
+        const points = sortedData.slice(0, pointsToDraw).map(point => ({
+            x: this.padding.left + chartWidth * (point.volume / maxVolume),
+            y: this.padding.top + chartHeight * (1 - point.pH / 14),
+            pH: point.pH,
+            volume: point.volume
+        }));
+
+        // 需要按volume重新排序以绘制曲线
+        points.sort((a, b) => a.volume - b.volume);
 
         // 创建渐变
         const gradient = this.ctx.createLinearGradient(
@@ -212,25 +278,40 @@ class ChartRenderer {
         this.ctx.lineJoin = 'round';
         this.ctx.lineCap = 'round';
 
+        // 使用贝塞尔曲线绘制光滑曲线
         this.ctx.beginPath();
+        this.ctx.moveTo(points[0].x, points[0].y);
 
-        for (let i = 0; i < this.data.length; i++) {
-            const point = this.data[i];
-            const x = this.padding.left + chartWidth * (point.volume / maxVolume);
-            const y = this.padding.top + chartHeight * (1 - point.pH / 14);
+        for (let i = 0; i < points.length - 1; i++) {
+            const current = points[i];
+            const next = points[i + 1];
 
             if (i === 0) {
-                this.ctx.moveTo(x, y);
+                // 第一段使用二次贝塞尔曲线
+                const controlX = (current.x + next.x) / 2;
+                const controlY = (current.y + next.y) / 2;
+                this.ctx.quadraticCurveTo(current.x, current.y, controlX, controlY);
             } else {
-                this.ctx.lineTo(x, y);
+                // 使用三次贝塞尔曲线实现更平滑的连接
+                const prev = points[i - 1];
+                const tension = 0.3; // 张力参数，控制曲线平滑度
+
+                // 计算控制点
+                const cp1x = current.x + (next.x - prev.x) * tension;
+                const cp1y = current.y + (next.y - prev.y) * tension;
+                const cp2x = next.x - (points[Math.min(i + 2, points.length - 1)].x - current.x) * tension;
+                const cp2y = next.y - (points[Math.min(i + 2, points.length - 1)].y - current.y) * tension;
+
+                this.ctx.bezierCurveTo(cp1x, cp1y, cp2x, cp2y, next.x, next.y);
             }
         }
 
         this.ctx.stroke();
 
         // 绘制曲线下方的半透明区域
-        this.ctx.lineTo(this.padding.left + chartWidth, this.padding.top + chartHeight);
-        this.ctx.lineTo(this.padding.left, this.padding.top + chartHeight);
+        const lastPoint = points[points.length - 1];
+        this.ctx.lineTo(lastPoint.x, this.padding.top + chartHeight);
+        this.ctx.lineTo(points[0].x, this.padding.top + chartHeight);
         this.ctx.closePath();
 
         const fillGradient = this.ctx.createLinearGradient(
@@ -248,12 +329,13 @@ class ChartRenderer {
     }
 
     /**
-     * 绘制等当点标记
+     * 绘制等当点标记（带淡入效果）
      */
-    drawEquivalencePoints(chartWidth, chartHeight) {
+    drawEquivalencePoints(chartWidth, chartHeight, alpha = 1) {
         if (this.equivalencePoints.length === 0) return;
 
         this.ctx.save();
+        this.ctx.globalAlpha = alpha;
 
         const maxVolume = Math.max(...this.data.map(d => d.volume));
 
