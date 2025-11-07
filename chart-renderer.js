@@ -339,12 +339,18 @@ class ChartRenderer {
 
         const maxVolume = Math.max(...this.data.map(d => d.volume));
 
-        for (let point of this.equivalencePoints) {
+        // 定义不同等当点的颜色
+        const colors = ['#dc3545', '#fd7e14', '#ffc107'];
+
+        for (let i = 0; i < this.equivalencePoints.length; i++) {
+            const point = this.equivalencePoints[i];
+            const color = colors[i % colors.length];
+
             const x = this.padding.left + chartWidth * (point.volume / maxVolume);
             const y = this.padding.top + chartHeight * (1 - point.pH / 14);
 
             // 绘制垂直虚线
-            this.ctx.strokeStyle = '#dc3545';
+            this.ctx.strokeStyle = color;
             this.ctx.lineWidth = 2;
             this.ctx.setLineDash([5, 5]);
             this.ctx.beginPath();
@@ -354,7 +360,7 @@ class ChartRenderer {
             this.ctx.setLineDash([]);
 
             // 绘制等当点圆圈
-            this.ctx.fillStyle = '#dc3545';
+            this.ctx.fillStyle = color;
             this.ctx.beginPath();
             this.ctx.arc(x, y, 6, 0, 2 * Math.PI);
             this.ctx.fill();
@@ -363,13 +369,15 @@ class ChartRenderer {
             this.ctx.lineWidth = 2;
             this.ctx.stroke();
 
-            // 绘制标签
-            this.ctx.fillStyle = '#dc3545';
+            // 绘制标签 - 显示是第几个等当点
+            this.ctx.fillStyle = color;
             this.ctx.font = 'bold 12px Arial';
             this.ctx.textAlign = 'left';
             this.ctx.textBaseline = 'bottom';
+
+            const orderText = point.order ? `第${point.order}等当点` : '等当点';
             this.ctx.fillText(
-                `等当点 (${point.volume.toFixed(2)} mL, pH ${point.pH.toFixed(2)})`,
+                `${orderText} (${point.volume.toFixed(2)} mL, pH ${point.pH.toFixed(2)})`,
                 x + 10,
                 y - 10
             );
@@ -387,12 +395,16 @@ class ChartRenderer {
         const legendX = this.padding.left + 20;
         const legendY = this.padding.top + 20;
 
+        // 计算图例高度（根据等当点数量动态调整）
+        const numEquivPoints = this.equivalencePoints.length;
+        const legendHeight = 40 + numEquivPoints * 25;
+
         // 绘制背景
         this.ctx.fillStyle = 'rgba(255, 255, 255, 0.9)';
         this.ctx.strokeStyle = '#dee2e6';
         this.ctx.lineWidth = 1;
         this.ctx.beginPath();
-        this.ctx.roundRect(legendX, legendY, 150, 60, 5);
+        this.ctx.roundRect(legendX, legendY, 150, legendHeight, 5);
         this.ctx.fill();
         this.ctx.stroke();
 
@@ -410,14 +422,21 @@ class ChartRenderer {
         this.ctx.textBaseline = 'middle';
         this.ctx.fillText('滴定曲线', legendX + 50, legendY + 20);
 
-        // 等当点
-        this.ctx.fillStyle = '#dc3545';
-        this.ctx.beginPath();
-        this.ctx.arc(legendX + 25, legendY + 45, 5, 0, 2 * Math.PI);
-        this.ctx.fill();
+        // 等当点（根据数量和颜色显示）
+        const colors = ['#dc3545', '#fd7e14', '#ffc107'];
+        for (let i = 0; i < numEquivPoints; i++) {
+            const yPos = legendY + 45 + i * 25;
+            const color = colors[i % colors.length];
 
-        this.ctx.fillStyle = '#495057';
-        this.ctx.fillText('等当点', legendX + 50, legendY + 45);
+            this.ctx.fillStyle = color;
+            this.ctx.beginPath();
+            this.ctx.arc(legendX + 25, yPos, 5, 0, 2 * Math.PI);
+            this.ctx.fill();
+
+            this.ctx.fillStyle = '#495057';
+            const label = numEquivPoints > 1 ? `第${i + 1}等当点` : '等当点';
+            this.ctx.fillText(label, legendX + 50, yPos);
+        }
 
         this.ctx.restore();
     }
